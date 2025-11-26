@@ -51,9 +51,38 @@ impl MemoryRangeTable {
         start_addr: u64,
         page_size: u64,
     ) -> impl Iterator<Item = MemoryRange> {
-        bitmap
-            .into_iter()
-            .bit_positions()
+        Self::_dirty_range_iter(
+            bitmap.into_iter(),
+            |iter| iter.bit_positions(),
+            start_addr,
+            page_size,
+        )
+    }
+
+    pub fn dirty_range_iter_alt(
+        bitmap: impl IntoIterator<Item = u64>,
+        start_addr: u64,
+        page_size: u64,
+    ) -> impl Iterator<Item = MemoryRange> {
+        Self::_dirty_range_iter(
+            bitmap.into_iter(),
+            |iter| bit_ops::BitposIteratorExt::bit_positions(iter).map(|pos| pos as u64),
+            start_addr,
+            page_size,
+        )
+    }
+
+    fn _dirty_range_iter<BI, F, PI>(
+        bitmap_iter: BI,
+        ext: F,
+        start_addr: u64,
+        page_size: u64,
+    ) -> impl Iterator<Item = MemoryRange>
+    where
+        F: Fn(BI) -> PI,
+        PI: Iterator<Item = u64>,
+    {
+        ext(bitmap_iter)
             // Turn them into single-element ranges for coalesce.
             .map(|b| b..(b + 1))
             // Merge adjacent ranges.
@@ -106,6 +135,16 @@ pub fn bitmap_to_memory_table_opt2(bitmap1: &[u64], bitmap2: &[u64]) -> MemoryRa
     MemoryRangeTable::from_bitmap_iter(dirty_bitmap_iter, 0, 4096)
 }
 
+pub fn bitmap_to_memory_table_opt3(bitmap1: &[u64], bitmap2: &[u64]) -> MemoryRangeTable {
+    assert_eq!(bitmap1.len(), bitmap2.len());
+
+    let dirty_bitmap_iter = bitmap1.iter().zip(bitmap2.iter()).map(|(x, y)| x | y);
+
+    MemoryRangeTable {
+        data: MemoryRangeTable::dirty_range_iter_alt(dirty_bitmap_iter, 0, 4096).collect(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -124,8 +163,10 @@ mod tests {
 
             let result1 = bitmap_to_memory_table(bitmap1, bitmap2);
             let result2 = bitmap_to_memory_table_opt2(bitmap1, bitmap2);
+            let result3 = bitmap_to_memory_table_opt3(bitmap1, bitmap2);
 
-            prop_assert_eq!(result1, result2);
+            prop_assert_eq!(result1, result2.clone());
+            prop_assert_eq!(result2, result3);
         }
     }
 }

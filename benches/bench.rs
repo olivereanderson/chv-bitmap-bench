@@ -3,7 +3,10 @@ use std::hint::black_box;
 use criterion::{Criterion, criterion_group, criterion_main};
 use rand::{Rng, SeedableRng};
 
-use chv_bitmap_bench::{MemoryRangeTable, bitmap_to_memory_table, bitmap_to_memory_table_opt2};
+use chv_bitmap_bench::{
+    MemoryRangeTable, bitmap_to_memory_table, bitmap_to_memory_table_opt2,
+    bitmap_to_memory_table_opt3,
+};
 
 fn random_bits_vector(size: usize, bits: usize) -> Vec<u64> {
     let mut vec = vec![0; size];
@@ -39,27 +42,51 @@ fn criterion_benchmark(c: &mut Criterion) {
         let vec1 = black_box(random_bits_vector(DIRTY_VECTOR_LENGTH, dirty_bits));
         let vec2 = black_box(random_bits_vector(DIRTY_VECTOR_LENGTH, dirty_bits));
 
-        c.bench_function(&format!("dirty_log {dirty_permille}"), |b| {
-            b.iter(|| black_box(bitmap_to_memory_table(&vec1, &vec2)))
-        });
-        c.bench_function(&format!("dirty_log {dirty_permille} (optimized)"), |b| {
-            b.iter(|| black_box(bitmap_to_memory_table_opt2(&vec1, &vec2)))
-        });
-        c.bench_function(&format!("dirty_log {dirty_permille} (async)"), |b| {
-            b.iter(|| {
-                MemoryRangeTable::dirty_range_iter(
-                    black_box(&vec1)
-                        .iter()
-                        .zip(black_box(&vec2))
-                        .map(|(a, b)| a | b),
-                    black_box(0),
-                    black_box(4096),
-                )
-                .for_each(|r| {
-                    black_box(r);
-                });
-            })
-        });
+        c.bench_function(
+            &format!("dirty_log dirty permille: {dirty_permille} (optimized 1)"),
+            |b| b.iter(|| black_box(bitmap_to_memory_table_opt2(&vec1, &vec2))),
+        );
+        c.bench_function(
+            &format!("dirty_log dirty permille: {dirty_permille} (optimized 2)"),
+            |b| b.iter(|| black_box(bitmap_to_memory_table_opt3(&vec1, &vec2))),
+        );
+        c.bench_function(
+            &format!("dirty_log dirty permille: {dirty_permille} (async 1)"),
+            |b| {
+                b.iter(|| {
+                    MemoryRangeTable::dirty_range_iter(
+                        black_box(&vec1)
+                            .iter()
+                            .zip(black_box(&vec2))
+                            .map(|(a, b)| a | b),
+                        black_box(0),
+                        black_box(4096),
+                    )
+                    .for_each(|r| {
+                        black_box(r);
+                    });
+                })
+            },
+        );
+
+        c.bench_function(
+            &format!("dirty_log dirty permille: {dirty_permille} (async 2)"),
+            |b| {
+                b.iter(|| {
+                    MemoryRangeTable::dirty_range_iter_alt(
+                        black_box(&vec1)
+                            .iter()
+                            .zip(black_box(&vec2))
+                            .map(|(a, b)| a | b),
+                        black_box(0),
+                        black_box(4096),
+                    )
+                    .for_each(|r| {
+                        black_box(r);
+                    });
+                })
+            },
+        );
     }
 }
 
