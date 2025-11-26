@@ -19,63 +19,170 @@ fn random_bits_vector(size: usize, bits: usize) -> Vec<u64> {
 
     vec
 }
+#[derive(Copy, Clone, Debug)]
+struct ClusterParameters {
+    cluster_len: usize,
+    skip_rate: f64,
+    flip_rate: f64,
+}
+
+fn random_bit_clusters_vector(
+    size: usize,
+    bits: usize,
+    ClusterParameters {
+        cluster_len,
+        skip_rate,
+        flip_rate,
+    }: ClusterParameters,
+) -> Vec<u64> {
+    let mut vec = vec![0; size];
+    let mut rng = rand::rngs::SmallRng::seed_from_u64(12345);
+
+    let mut bits_set = 0;
+    'l: loop {
+        let cluster_start = rng.random_range(0..vec.len());
+        let mut entry_pos = cluster_start;
+        for _ in 0..cluster_len {
+            if bits_set >= bits {
+                break 'l;
+            }
+
+            let mut entry = u64::MAX;
+            // Flip individual bits in the entry
+            for i in 0..64 {
+                entry ^= u64::from(rng.random_bool(flip_rate)) << i;
+            }
+            // Determine whether to skip/zero out the entire entry
+            if rng.random_bool(skip_rate) {
+                entry = 0;
+            }
+            vec[entry_pos] = entry;
+            bits_set += entry.count_ones() as usize;
+            entry_pos = (entry_pos + 1) % vec.len();
+        }
+    }
+    vec
+}
 
 fn criterion_benchmark(c: &mut Criterion) {
     const PAGE_SIZE: usize = 4096;
     const VM_SIZE: usize = 12 /* TiB */ << 40;
     const DIRTY_VECTOR_LENGTH: usize = VM_SIZE / (PAGE_SIZE * 64);
-
+    // const DIRTY_VECTOR_LENGTH: usize = 10_000;
     eprintln!(
         "{} MiB dirty vector for {} TiB VM",
         (DIRTY_VECTOR_LENGTH * 8) >> 20,
         VM_SIZE >> 40
     );
-
-    for dirty_permille in [
-        0,  // The empty bitmap.
-        1,  // An almost empty bitmap
-        10, // Probably more realistic values
-        50,
-    ] {
+    for (vec1, vec2, data_set) in [
+        0,   // The empty bitmap.
+        1,   // An almost empty bitmap
+        10,  // Probably more realistic
+        50,  // Also more realistic
+        10
+    ]
+    .into_iter()
+    .map(|dirty_permille| {
         let dirty_bits = (DIRTY_VECTOR_LENGTH * (u64::BITS as usize) * dirty_permille) / 1000;
-
         let vec1 = black_box(random_bits_vector(DIRTY_VECTOR_LENGTH, dirty_bits));
         let vec2 = black_box(random_bits_vector(DIRTY_VECTOR_LENGTH, dirty_bits));
-
+        let data_set = format!("uniformly random with dirty permille: {dirty_permille}");
+        (vec1, vec2, data_set)
+    })
+    .chain(
+        [1, 5, 10, 50, 100]
+            .into_iter()
+            .flat_map(|permille| {
+                std::iter::repeat(permille).zip([
+                    ClusterParameters {
+                        cluster_len: 8,
+                        skip_rate: 0.1,
+                        flip_rate: 0.1,
+                    },
+                    ClusterParameters {
+                        cluster_len: 128,
+                        skip_rate: 0.1,
+                        flip_rate: 0.1,
+                    },
+                    ClusterParameters {
+                        cluster_len: 1024,
+                        skip_rate: 0.1,
+                        flip_rate: 0.1,
+                    },
+                    ClusterParameters {
+                        cluster_len: 1 << 14,
+                        skip_rate: 0.1,
+                        flip_rate: 0.1,
+                    },
+                    // 0.5 Skip and Flip rates
+                    ClusterParameters {
+                        cluster_len: 8,
+                        skip_rate: 0.5,
+                        flip_rate: 0.5,
+                    },
+                    ClusterParameters {
+                        cluster_len: 128,
+                        skip_rate: 0.5,
+                        flip_rate: 0.5,
+                    },
+                    ClusterParameters {
+                        cluster_len: 1024,
+                        skip_rate: 0.5,
+                        flip_rate: 0.5,
+                    },
+                    ClusterParameters {
+                        cluster_len: 1 << 14,
+                        skip_rate: 0.5,
+                        flip_rate: 0.5,
+                    },
+                ])
+            })
+            .map(|(dirty_permille, cluster_params)| {
+                let dirty_bits =
+                    (DIRTY_VECTOR_LENGTH * (u64::BITS as usize) * dirty_permille) / 1000;
+                let vec1 = black_box(random_bit_clusters_vector(
+                    DIRTY_VECTOR_LENGTH,
+                    dirty_bits,
+                    cluster_params,
+                ));
+                let vec2 = black_box(random_bit_clusters_vector(
+                    DIRTY_VECTOR_LENGTH,
+                    dirty_bits,
+                    cluster_params,
+                ));
+                let data_set = format!(
+                    "random clusters with dirty permille {dirty_permille}, expected max contiguous dirty pages per cluster: {}, u64 skip_rate: {}, bit flip_rate: {}",
+                    cluster_params.cluster_len*64, cluster_params.skip_rate, cluster_params.flip_rate
+                );
+                (vec1, vec2, data_set)
+            }),
+    ) {
+        c.bench_function(&format!("dirty_log {data_set} (optimized)"), |b| {
+            b.iter(|| black_box(bitmap_to_memory_table_opt2(&vec1, &vec2)))
+        });
+        c.bench_function(&format!("dirty_log {data_set} (optimized more)"), |b| {
+            b.iter(|| black_box(bitmap_to_memory_table_opt3(&vec1, &vec2) ))
+        });
+        c.bench_function(&format!("dirty_log {data_set} (avx512 hybrid)"), |b| {
+            b.iter(|| black_box(unsafe { bitmap_to_memory_table_opt4(&vec1, &vec2) }))
+        });
+        c.bench_function(&format!("dirty_log {data_set} (async optimized)"), |b| {
+            b.iter(|| {
+                MemoryRangeTable::dirty_range_iter(
+                    black_box(&vec1)
+                        .iter()
+                        .zip(black_box(&vec2))
+                        .map(|(a, b)| a | b),
+                    black_box(0),
+                    black_box(4096),
+                )
+                .for_each(|r| {
+                    black_box(r);
+                });
+            })
+        });
         c.bench_function(
-            &format!("dirty_log dirty permille: {dirty_permille} (optimized 1)"),
-            |b| b.iter(|| black_box(bitmap_to_memory_table_opt2(&vec1, &vec2))),
-        );
-        c.bench_function(
-            &format!("dirty_log dirty permille: {dirty_permille} (optimized 2)"),
-            |b| b.iter(|| black_box(bitmap_to_memory_table_opt3(&vec1, &vec2))),
-        );
-        // TODO: Conditional compilation or runtime feature detection
-        c.bench_function(
-            &format!("dirty_log dirty permille: {dirty_permille} (optimized 3)"),
-            |b| b.iter(|| black_box(unsafe { bitmap_to_memory_table_opt4(&vec1, &vec2) })),
-        );
-        c.bench_function(
-            &format!("dirty_log dirty permille: {dirty_permille} (async 1)"),
-            |b| {
-                b.iter(|| {
-                    MemoryRangeTable::dirty_range_iter(
-                        black_box(&vec1)
-                            .iter()
-                            .zip(black_box(&vec2))
-                            .map(|(a, b)| a | b),
-                        black_box(0),
-                        black_box(4096),
-                    )
-                    .for_each(|r| {
-                        black_box(r);
-                    });
-                })
-            },
-        );
-
-        c.bench_function(
-            &format!("dirty_log dirty permille: {dirty_permille} (async 2)"),
+            &format!("dirty_log dirty permille: {data_set} (async optimized more)"),
             |b| {
                 b.iter(|| {
                     MemoryRangeTable::dirty_range_iter_alt(
@@ -94,7 +201,7 @@ fn criterion_benchmark(c: &mut Criterion) {
         );
 
         // TODO: Hide the start_addr and page_size in an inner function like we do for the others
-        c.bench_function(&format!("dirty_log {dirty_permille} (async 3)"), |b| {
+        c.bench_function(&format!("dirty_log {data_set} (async avx512 hybrid)"), |b| {
             b.iter(|| {
                 black_box(unsafe {
                     bitmap_to_memory_table_avx512(&vec1, &vec2, 0, 4096, |r| {
@@ -103,6 +210,7 @@ fn criterion_benchmark(c: &mut Criterion) {
                 })
             })
         });
+
     }
 }
 
