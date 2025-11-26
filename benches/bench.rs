@@ -4,8 +4,8 @@ use criterion::{Criterion, criterion_group, criterion_main};
 use rand::{Rng, SeedableRng};
 
 use chv_bitmap_bench::{
-    MemoryRangeTable, bitmap_to_memory_table, bitmap_to_memory_table_opt2,
-    bitmap_to_memory_table_opt3,
+    MemoryRangeTable, bitmap_to_memory_table_avx512, bitmap_to_memory_table_opt2,
+    bitmap_to_memory_table_opt3, bitmap_to_memory_table_opt4,
 };
 
 fn random_bits_vector(size: usize, bits: usize) -> Vec<u64> {
@@ -50,6 +50,11 @@ fn criterion_benchmark(c: &mut Criterion) {
             &format!("dirty_log dirty permille: {dirty_permille} (optimized 2)"),
             |b| b.iter(|| black_box(bitmap_to_memory_table_opt3(&vec1, &vec2))),
         );
+        // TODO: Conditional compilation or runtime feature detection
+        c.bench_function(
+            &format!("dirty_log dirty permille: {dirty_permille} (optimized 3)"),
+            |b| b.iter(|| black_box(unsafe { bitmap_to_memory_table_opt4(&vec1, &vec2) })),
+        );
         c.bench_function(
             &format!("dirty_log dirty permille: {dirty_permille} (async 1)"),
             |b| {
@@ -87,6 +92,17 @@ fn criterion_benchmark(c: &mut Criterion) {
                 })
             },
         );
+
+        // TODO: Hide the start_addr and page_size in an inner function like we do for the others
+        c.bench_function(&format!("dirty_log {dirty_permille} (async 3)"), |b| {
+            b.iter(|| {
+                black_box(unsafe {
+                    bitmap_to_memory_table_avx512(&vec1, &vec2, 0, 4096, |r| {
+                        black_box(r);
+                    })
+                })
+            })
+        });
     }
 }
 
