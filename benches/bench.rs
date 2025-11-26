@@ -75,11 +75,11 @@ fn criterion_benchmark(c: &mut Criterion) {
         VM_SIZE >> 40
     );
     for (vec1, vec2, data_set) in [
-        0,   // The empty bitmap.
-        1,   // An almost empty bitmap
-        10,  // Probably more realistic
-        50,  // Also more realistic
-        100
+        0,  // The empty bitmap.
+        1,  // An almost empty bitmap
+        10, // Probably more realistic
+        50, // Also more realistic
+        100,
     ]
     .into_iter()
     .map(|dirty_permille| {
@@ -151,8 +151,10 @@ fn criterion_benchmark(c: &mut Criterion) {
                     cluster_params,
                 ));
                 let data_set = format!(
-                    "random clusters with dirty permille {dirty_permille}, expected max contiguous dirty pages per cluster: {}, u64 skip_rate: {}, bit flip_rate: {}",
-                    cluster_params.cluster_len*64, cluster_params.skip_rate, cluster_params.flip_rate
+                    "clusters dirty permille: {dirty_permille}, len: {}, skip %: {}, flip %: {}",
+                    cluster_params.cluster_len,
+                    cluster_params.skip_rate * 100.0,
+                    cluster_params.flip_rate * 100.0
                 );
                 (vec1, vec2, data_set)
             }),
@@ -161,7 +163,7 @@ fn criterion_benchmark(c: &mut Criterion) {
             b.iter(|| black_box(bitmap_to_memory_table_opt2(&vec1, &vec2)))
         });
         c.bench_function(&format!("dirty_log {data_set} (optimized more)"), |b| {
-            b.iter(|| black_box(bitmap_to_memory_table_opt3(&vec1, &vec2) ))
+            b.iter(|| black_box(bitmap_to_memory_table_opt3(&vec1, &vec2)))
         });
         c.bench_function(&format!("dirty_log {data_set} (avx512 hybrid)"), |b| {
             b.iter(|| black_box(unsafe { bitmap_to_memory_table_opt4(&vec1, &vec2) }))
@@ -201,16 +203,18 @@ fn criterion_benchmark(c: &mut Criterion) {
         );
 
         // TODO: Hide the start_addr and page_size in an inner function like we do for the others
-        c.bench_function(&format!("dirty_log {data_set} (async avx512 hybrid)"), |b| {
-            b.iter(|| {
-                black_box(unsafe {
-                    bitmap_to_memory_table_avx512(&vec1, &vec2, 0, 4096, |r| {
-                        black_box(r);
+        c.bench_function(
+            &format!("dirty_log {data_set} (async avx512 hybrid)"),
+            |b| {
+                b.iter(|| {
+                    black_box(unsafe {
+                        bitmap_to_memory_table_avx512(&vec1, &vec2, 0, 4096, |r| {
+                            black_box(r);
+                        })
                     })
                 })
-            })
-        });
-
+            },
+        );
     }
 }
 
