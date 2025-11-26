@@ -79,7 +79,7 @@ fn criterion_benchmark(c: &mut Criterion) {
         1,   // An almost empty bitmap
         10,  // Probably more realistic
         50,  // Also more realistic
-        10
+        100
     ]
     .into_iter()
     .map(|dirty_permille| {
@@ -90,7 +90,7 @@ fn criterion_benchmark(c: &mut Criterion) {
         (vec1, vec2, data_set)
     })
     .chain(
-        [1, 5, 10, 50, 100]
+        [5, 10, 50, 100]
             .into_iter()
             .flat_map(|permille| {
                 std::iter::repeat(permille).zip([
