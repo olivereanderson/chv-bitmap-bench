@@ -32,46 +32,90 @@ fn random_bits_vector(size: usize, bits: usize) -> Vec<u64> {
 
 #[derive(Copy, Clone, Debug)]
 struct ClusterParameters {
+    /// The number of `u64` entries in a given cluster.
     cluster_len: usize,
-    skip_rate: f64,
-    flip_rate: f64,
+    /// The ratio of bits within a cluster to flip (set to 0).
+    flip_rate: Option<f64>,
 }
 
+/// Constructs a vector where the set bits are clustered together.
+///
+/// The number of bits set in the final vector is approximately `bits - bits*flip_rate`
+///
+/// The positions of bits that are flipped (set to zero) within each cluster are randomly generated with a
+/// uniform distribution.
+///
+///
+/// WARNING: We recommend setting `bits` a lot less than `size * 64` as this may take very long to complete otherwise.
 fn random_bit_clusters_vector(
     size: usize,
     bits: usize,
     ClusterParameters {
         cluster_len,
-        skip_rate,
         flip_rate,
     }: ClusterParameters,
 ) -> Vec<u64> {
     let mut vec = vec![0; size];
     let mut rng = rand::rngs::SmallRng::seed_from_u64(12345);
 
-    let mut bits_set = 0;
-    'l: loop {
-        let cluster_start = rng.random_range(0..vec.len());
-        let mut entry_pos = cluster_start;
-        for _ in 0..cluster_len {
-            if bits_set >= bits {
-                break 'l;
-            }
+    let partition_size: usize = match cluster_len {
+        0..=256 => 1024,
+        257..=1024 => 8092,
+        _ => cluster_len,
+    };
 
-            let mut entry = u64::MAX;
-            // Flip individual bits in the entry
-            for i in 0..64 {
-                entry ^= u64::from(rng.random_bool(flip_rate)) << i;
-            }
-            // Determine whether to skip/zero out the entire entry
-            if rng.random_bool(skip_rate) {
-                entry = 0;
-            }
-            vec[entry_pos] = entry;
-            bits_set += entry.count_ones() as usize;
-            entry_pos = (entry_pos + 1) % vec.len();
+    let num_partitions = size / partition_size;
+
+    let max_clusters_per_partition = partition_size / cluster_len;
+
+    let mut cluster_per_partition = vec![0; num_partitions];
+
+    let num_clusters = bits / (cluster_len * u64::BITS as usize);
+
+    let mut cluster_cnt = 0;
+
+    let flips_per_cluster = flip_rate.map(|rate| {
+        let num_flips = (cluster_len * (u64::BITS as usize)) as f64 * rate;
+        if num_flips.is_normal() {
+            num_flips.floor() as usize
+        } else {
+            0
         }
+    });
+
+    while cluster_cnt < num_clusters {
+        let partition = rng.random_range(0..num_partitions);
+
+        let clusters_in_partition = cluster_per_partition[partition];
+
+        if clusters_in_partition == max_clusters_per_partition {
+            continue;
+        }
+
+        let offset = (partition * partition_size) + (clusters_in_partition * cluster_len);
+
+        let entries = &mut vec[offset..(offset + cluster_len)];
+
+        for entry in &mut *entries {
+            *entry = u64::MAX;
+        }
+
+        if let Some(flips) = flips_per_cluster {
+            let mut flip_cnt = 0;
+            while flip_cnt < flips {
+                let entry_pos = rng.random_range(0..entries.len());
+                let entry = entries[entry_pos];
+                let bit_pos = rng.random_range(0..64);
+                let mask = 1 << bit_pos;
+                let not_already_flipped = (entry & mask) != 0;
+                entries[entry_pos] ^= mask;
+                flip_cnt += usize::from(not_already_flipped);
+            }
+        }
+        cluster_cnt += 1;
+        cluster_per_partition[partition] += 1;
     }
+
     vec
 }
 
@@ -107,45 +151,46 @@ fn criterion_benchmark(c: &mut Criterion) {
                 std::iter::repeat(permille).zip([
                     ClusterParameters {
                         cluster_len: 8,
-                        skip_rate: 0.1,
-                        flip_rate: 0.1,
+                        flip_rate: Some(0.1),
                     },
                     ClusterParameters {
                         cluster_len: 128,
-                        skip_rate: 0.1,
-                        flip_rate: 0.1,
+                        flip_rate: Some(0.1),
                     },
                     ClusterParameters {
                         cluster_len: 1024,
-                        skip_rate: 0.1,
-                        flip_rate: 0.1,
+                        flip_rate: Some(0.1),
                     },
                     ClusterParameters {
                         cluster_len: 1 << 14,
-                        skip_rate: 0.1,
-                        flip_rate: 0.1,
+                        flip_rate: Some(0.1),
                     },
                     // 0.5 Skip and Flip rates
                     ClusterParameters {
                         cluster_len: 8,
-                        skip_rate: 0.5,
-                        flip_rate: 0.5,
+                        flip_rate: Some(0.5),
                     },
                     ClusterParameters {
                         cluster_len: 128,
-                        skip_rate: 0.5,
-                        flip_rate: 0.5,
+                        flip_rate: Some(0.5),
                     },
                     ClusterParameters {
                         cluster_len: 1024,
-                        skip_rate: 0.5,
-                        flip_rate: 0.5,
+                        flip_rate: Some(0.5),
                     },
                     ClusterParameters {
                         cluster_len: 1 << 14,
-                        skip_rate: 0.5,
-                        flip_rate: 0.5,
+                        flip_rate: Some(0.5),
                     },
+                    ClusterParameters {
+                        cluster_len: 128,
+                        flip_rate: None
+                    },
+                    ClusterParameters {
+                        cluster_len: 1 << 14,
+                        flip_rate: None
+                    },
+                    
                 ])
             })
             .map(|(dirty_permille, cluster_params)| {
@@ -162,10 +207,9 @@ fn criterion_benchmark(c: &mut Criterion) {
                     cluster_params,
                 ));
                 let data_set = format!(
-                    "clusters dirty permille: {dirty_permille}, len: {}, skip %: {}, flip %: {}",
+                    "clusters dirty permille: {dirty_permille}, cluster_len: {}, flip % per cluster: {}",
                     cluster_params.cluster_len,
-                    cluster_params.skip_rate * 100.0,
-                    cluster_params.flip_rate * 100.0
+                    cluster_params.flip_rate.map(|rate| rate * 100.0).unwrap_or(0.0)
                 );
                 (vec1, vec2, data_set)
             }),
