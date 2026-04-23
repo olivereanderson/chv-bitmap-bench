@@ -8,17 +8,28 @@ use chv_bitmap_bench::{
     bitmap_to_memory_table_opt3, bitmap_to_memory_table_opt4,
 };
 
+/// Outputs a vector where `bits` are set according to the uniform random distribution.
+///
+/// WARNING: Only use this when `bits` is a lot less than `size * 64`, otherwise it may run
+/// for a very long time.
 fn random_bits_vector(size: usize, bits: usize) -> Vec<u64> {
     let mut vec = vec![0; size];
     let mut rng = rand::rngs::SmallRng::seed_from_u64(12345);
 
-    for _ in 0..bits {
+    let mut bits_set = 0;
+
+    while bits_set < bits {
         let pos = rng.random_range(0..vec.len());
-        vec[pos] |= 1 << (rng.random_range(0..64));
+        let prev = vec[pos];
+        let mask = 1 << rng.random_range(0..64);
+        let not_already_set = (prev & mask) == 0;
+        vec[pos] |= mask;
+        bits_set += usize::from(not_already_set);
     }
 
     vec
 }
+
 #[derive(Copy, Clone, Debug)]
 struct ClusterParameters {
     cluster_len: usize,
