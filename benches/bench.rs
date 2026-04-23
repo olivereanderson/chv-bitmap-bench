@@ -119,6 +119,10 @@ fn random_bit_clusters_vector(
     vec
 }
 
+fn all_bits_vector(size: usize) -> Vec<u64> {
+    std::iter::repeat_n(u64::MAX, size).collect()
+}
+
 fn criterion_benchmark(c: &mut Criterion) {
     const PAGE_SIZE: usize = 4096;
     const VM_SIZE: usize = 12 /* TiB */ << 40;
@@ -213,7 +217,12 @@ fn criterion_benchmark(c: &mut Criterion) {
                 );
                 (vec1, vec2, data_set)
             }),
-    ) {
+    ).chain(std::iter::once_with(|| {
+        let all_bits = all_bits_vector(DIRTY_VECTOR_LENGTH);
+        (all_bits.clone(), all_bits, "all bits dirty".to_owned())
+    }))
+
+{
         c.bench_function(&format!("dirty_log {data_set} (optimized)"), |b| {
             b.iter(|| black_box(bitmap_to_memory_table_opt2(&vec1, &vec2)))
         });
